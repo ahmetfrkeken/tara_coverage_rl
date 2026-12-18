@@ -7,6 +7,8 @@ kodda değişken adları İngilizce, yorumlar ve grafik etiketleri Türkçe.
 Q-learning benzetmeleriyle ve somut sayılarla anlat. Eğitim, uzun iş ya da büyük değişikliği
 **kullanıcıya sormadan başlatma** ("devam edelim mi?" sorusu onay değildir). Beklerken ne yapıldığını,
 yüzdesini ve kalan süreyi yaz; uzun eğitimlerde logu izlemek için Terminal sekmesi aç.
+Commit mesajlarına ve PR açıklamalarına **Claude ortak yazar satırı (`Co-Authored-By: Claude ...`) ya da
+"Generated with Claude Code" ekleme**: kullanıcı GitHub katkılarında Claude'un adını istemiyor.
 
 ## Proje
 **TARA (Tam Alan Robotik Arama):** Afet sonrası bilinmeyen, engelli 2D ızgarada
@@ -156,6 +158,13 @@ seçimde ve Double DQN hedefinde −∞ ile maskelenir.
    γ 0,9 koşuları eski koşularla aynı düzeyde (150k'da A %72,6, ego_g90 %77,8); γ 0,99 koşuları yine
    ε düştükçe kötüleşiyor (+100 tamamlama ve güçlü şekillendirme bunu önlemedi). Kullanıcı ayrıca
    γ takvimi (0,9 → 0,99) önerdi: `--gamma-schedule G0 G1 S0 S1` eklendi (S0'a kadar G0, S1'e kadar doğrusal G1; hedefte o anki γ kullanılır, `agent.dynamic_gamma`; yalnızca n-adım 1 ve makrosuz). 18 Aralık akşamı R1–R4 150k'dan `--resume` ile 500k'ya sürdürüldü.
+   **R1–R4 sonucu (500k, başarısız):** en iyi doğrulama / 425–500k ortalaması / en kötü haritada ort.:
+   R1 %91,4 (350k) / %82,4 / %35 · R2 %83,1 / %78,9 / %16 · R3 %78,8 (25k) / %56,5 / %17 ·
+   R4 %69,0 (25k) / %61,3 / %16; **başarı hepsinde 0**. Karşılaştırma: eski A %89,0 / %83,2 / %34.
+   Yani hocanın ödülü (adım 0, tekrar −0,2, tamamlama +100) eskiyle aynı (R1 ≈ A); güçlü şekillendirme
+   (−d/2) γ 0,9'da kötüleştirdi; γ 0,99 ödül değişikliğine rağmen çöktü (%79 → %45, sonra %60'a toparlandı).
+   %30 başarı ölçütü karşılanmadı. Sıradaki (kullanıcı istedi): Windows'ta γ takvimi koşusu G1
+   (`--gamma-schedule 0.9 0.99 150000 400000`, R1 ayarları); o da başarısızsa melez yönteme geçiş konuşulacak.
    Sonraki olası kollar: daha güçlü şekillendirme (γ 0,9'da), 15×15 harita, daha uzun eğitim.
    8×8 deneyleri (`runs/exp8/`): n-adım getiri (n = 3) belirgin şekilde kötüleştirdi; kodda
    `--n-step` seçeneği var ama varsayılanı 1 ve kullanılmıyor.

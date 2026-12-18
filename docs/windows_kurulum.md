@@ -16,8 +16,8 @@ sonuçlar `CLAUDE.md`'ye yazılır. Komutlar **PowerShell** içindir.
 
 ```powershell
 cd $HOME\Documents
-git clone https://github.com/KULLANICI_ADI/tara-coverage-rl.git
-cd tara-coverage-rl
+git clone https://github.com/ahmetfrkeken/tara_coverage_rl.git
+cd tara_coverage_rl
 ```
 İlk `git clone`'da GitHub girişi için tarayıcı penceresi açılır; oradan giriş yapılır.
 
@@ -69,7 +69,7 @@ Kaldığı yerden devam: `.venv\Scripts\python train.py --resume runs/pilot20_G1
 
 ## 7. Claude Code ile devam
 
-Claude masaüstü uygulamasında Code sekmesi → klasör olarak `tara-coverage-rl` seçilir. `CLAUDE.md` projenin
+Claude masaüstü uygulamasında Code sekmesi → klasör olarak `tara_coverage_rl` seçilir. `CLAUDE.md` projenin
 tüm bağlamını (kararlar, deneyler, sonuçlar, çalışma biçimi) içerir; yeni oturum oradan devam eder.
 Mac'teki konuşma geçmişi taşınmaz.
 
