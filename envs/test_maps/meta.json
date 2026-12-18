@@ -1,0 +1,41 @@
+{
+  "kolay": {
+    "rho": 0.15,
+    "style": "debris",
+    "seed": 1501,
+    "aciklama": "Açık alan, dağınık küçük enkaz; iki eğitim oranının arası",
+    "boyut": 20,
+    "engel_sayisi": 60,
+    "gercek_engel_orani": 0.15,
+    "erisilebilir_hucre": 335,
+    "baslangic_sayisi": 100,
+    "sha256_harita": "05e776bdc49e4b31eefa57c64545aa3925ce529735fb8d4d421b08d7208c3ca7",
+    "sha256_baslangic": "9ce611afe458c5f124bf00d22298ddeb2fbfa2c50c68c0cc7989a318cc3dec3e"
+  },
+  "orta": {
+    "rho": 0.25,
+    "style": "rooms",
+    "seed": 2502,
+    "aciklama": "Oda-koridor yapısı, kısmen kapalı kapılar; iki eğitim oranının arası",
+    "boyut": 20,
+    "engel_sayisi": 100,
+    "gercek_engel_orani": 0.25,
+    "erisilebilir_hucre": 300,
+    "baslangic_sayisi": 100,
+    "sha256_harita": "aebab9bdf55c8094c04c390eff49a9d5d54b2bd2800a5eea30c92422b8db27e0",
+    "sha256_baslangic": "858452ab6d3eee5c76c4326ea63c7607687182b593f84bd3bff0b4af7b6d6ecc"
+  },
+  "zor": {
+    "rho": 0.4,
+    "style": "collapsed",
+    "seed": 4003,
+    "aciklama": "Yıkık bina: dar geçitler, çıkmazlar, büyük enkaz; eğitim aralığının dışı",
+    "boyut": 20,
+    "engel_sayisi": 160,
+    "gercek_engel_orani": 0.4,
+    "erisilebilir_hucre": 196,
+    "baslangic_sayisi": 100,
+    "sha256_harita": "46615b10ae2cece442b643409d3afe7478db085644e3cf2ac0cbd6651157dc58",
+    "sha256_baslangic": "dcadc3fb18c9d1451409356b50f7f7b52694bb9fc87d8a8f7328bfec58e6b80b"
+  }
+}

@@ -1,0 +1,8 @@
+__pycache__/
+.pytest_cache/
+.venv/
+*.pyc
+.DS_Store
+# Eğitim çıktıları (checkpoint'ler GB'larca); sonuçlar CLAUDE.md'ye yazılıyor
+runs/
+*.pt

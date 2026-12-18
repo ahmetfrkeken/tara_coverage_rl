@@ -1,0 +1,10 @@
+numpy>=1.26
+gymnasium>=1.0
+pandas>=2.0
+matplotlib>=3.8
+scipy>=1.11
+imageio>=2.31
+pillow>=10.0
+pytest>=8.0
+# 2. hafta (D3QN-PER ajanı):
+torch>=2.2
