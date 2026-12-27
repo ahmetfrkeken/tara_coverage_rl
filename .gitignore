@@ -6,3 +6,7 @@ __pycache__/
 # Eğitim çıktıları (checkpoint'ler GB'larca); sonuçlar CLAUDE.md'ye yazılıyor
 runs/
 *.pt
+# Yerel rapor kopyaları
+report/tara_overleaf.zip
+report/rapor_turkce.md
+report/tara_overleaf/

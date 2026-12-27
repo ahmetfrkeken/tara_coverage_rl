@@ -1,129 +1,95 @@
-# Afet Sonrası Bilinmeyen Ortamda RL ile Tam Kapsama (coverage_rl)
+# TARA: Complete Coverage of Unknown Disaster Environments with Deep RL
 
-Mobil Robotlar ve Uygulamaları dersi projesi. Robot, haritasını bilmediği engelli bir
-2D ızgarada (20×20) tüm erişilebilir alanı taramaya çalışır. Ana ajan (2. hafta):
-**Dueling Double DQN + Öncelikli Deneyim Tekrarı (D3QN-PER)**.
+Course project for *Mobile Robots and Applications*, Bursa Technical University.
 
-## Durum: 2. hafta sürüyor
+A robot starts in a 20×20 grid map it has never seen, senses only the 3×3 cells around it, and has to visit every
+reachable cell. The controller is a **Dueling Double DQN with Prioritized Experience Replay (D3QN-PER)** written from
+scratch in PyTorch. The network selects every move; no classical planner takes over.
 
-- [x] Afet temalı harita üreteci (enkaz, oda-koridor, yıkık bina)
-- [x] Gymnasium ortamı (bilinmeyen ortam, r = 1 algılama, 5 kanallı gözlem, eylem maskesi)
-- [x] Dondurulmuş 3 test haritası (kolay / orta / zor) + her biri için 100 başlangıç noktası
-- [x] Klasik yöntemler: Rastgele, Çevrimiçi Boustrophedon (BA* benzeri), Açgözlü sınır
-- [x] Değerlendirme (3 ortam × yöntem × 100 koşu → CSV) ve grafikler
-- [x] D3QN-PER ajanı (`agents/`), `train.py` (checkpoint + `--resume`)
-- [ ] 8×8 doğrulaması, 20×20 eğitimi
+![Visit counts with and without visit information](report/figures/loops.png)
 
-## Kurulum
+*Same unseen map. Left: without visit information the agent loops until the step limit. Right: with it, the map is finished.*
+
+## Results
+
+Final test on three frozen maps, 100 runs per method and map (learned agents: 4 training seeds × 25 starts).
+
+| Method | Success [%] (easy / medium / hard) | Median steps (easy / medium / hard) |
+|---|---|---|
+| D3QN-PER | 100 / 96 / 89 | 545.5 / 596 / 447.5 |
+| D3QN (uniform replay) | 100 / 100 / 95 | 511.5 / 546.5 / 379.5 |
+| Boustrophedon | 100 / 100 / 100 | **402 / 390 / 286.5** |
+| Greedy frontier | 100 / 100 / 100 | 409 / 407 / 290 |
+| Random | 0 / 0 / 0 | step limit |
+
+- **Finishing the map:** showing the agent how often it has visited each cell, together with a revisit penalty that
+  grows, raised success on 60 unseen maps from 12.5% to 100% (one seed; 96.7% on average over four seeds).
+- **Prioritized replay did not help** in this task.
+- **Classical planners still find shorter paths** on every map.
+
+![Coverage over time](report/figures/coverage.png)
+
+The full report is in [`report/`](report/), raw results are in [`results/final/`](results/final/).
+
+## Setup
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+python -m pytest                                     # 72 tests, about 1 minute
 ```
 
-## Komutlar
+## Reproducing the results
+
+The eight trained models used in the report are included under `runs/`, so no training is needed.
 
 ```bash
-python -m pytest                       # birim testleri (56 test)
-python make_test_maps.py               # test haritaları (zaten var; üzerine yazmaz)
-python evaluate.py --tag klasik        # 3 ortam × 3 yöntem × 100 koşu  (~10 s)
-python plots.py --tag klasik           # grafikler -> results/klasik/figures/
-python make_gif.py --env zor --start 0 # yöntemleri yan yana izleyen GIF -> results/gifs/
+python evaluate.py --tag final --rl         # 1500 test runs, about 3 minutes; writes to results/final/
+python tools/mann_whitney.py --tag final    # significance tests
+python plots.py --tag final                 # figures
+python make_gif.py --env zor --start 0      # side-by-side animation of the classical methods
 ```
 
-Ortamı canlı izlemek için:
-
-```python
-from envs import GridCoverageEnv
-from baselines.classical import OnlineBoustrophedon
-env = GridCoverageEnv(render_mode="human")
-obs, info = env.reset(seed=0)
-pol = OnlineBoustrophedon()
-done = False
-while not done:
-    obs, r, term, trunc, info = env.step(pol.act(obs))
-    done = term or trunc
-```
-
-## Ortam
-
-| Öğe | Tanım |
-|---|---|
-| Harita | 20×20; 0 = serbest, 1 = engel; haritanın dışı duvar |
-| Bilinmeyen ortam | Robot haritayı bilmeden başlar; her adımda etrafındaki 3×3 pencere görünür (r = 1). Gerçek harita yalnızca simülatörde; kapsama oranı ve bitiş koşulu için kullanılır. |
-| Erişilebilir hücreler | Başlangıçtan flood-fill ile; kapsama oranı bunlara göre |
-| Gözlem (5×20×20) | bilinmeyen, bilinen serbest, bilinen engel, kapsanmış, robot konumu |
-| Eylemler | 0 yukarı, 1 aşağı, 2 sol, 3 sağ; engele çarpınca yerinde kalır |
-| Ödül | yeni hücre +1; tekrar −0,1; çarpma −1; adım −0,01; tamamlama +10; potansiyel şekillendirme Φ = −d/8 (eğitimde açık) |
-| Bölüm sonu | tüm erişilebilir hücreler kapsandı (başarı) ya da 4 × erişilebilir hücre adım |
-
-Eğitim haritaları: ρ ∈ {0,10; 0,20; 0,30}, üç yapı türünden rastgele.
-
-## Test haritaları (eğitimde asla kullanılmaz)
-
-| Ortam | Yapı | ρ | Erişilebilir hücre |
-|---|---|---|---|
-| Kolay | dağınık enkaz | 0,15 | 335 |
-| Orta | oda-koridor, kısmen kapalı kapılar | 0,25 | 300 |
-| Zor | yıkık bina, dar geçit ve çıkmazlar | 0,40 (eğitim aralığı dışı) | 196 |
-
-Dosyalar `envs/test_maps/` altında; `meta.json` SHA-256 karmalarını tutar ve
-`load_test_maps()` her yüklemede doğrular.
-
-## Metrikler (`results/<etiket>/runs.csv`)
-
-| Sütun | Tanım |
-|---|---|
-| `zaman_s` | Karar verme süresi: bir görev boyunca `policy.act` çağrılarının toplamı (s) |
-| `izlem_suresi` | Görevin süresi [adım]: başarılıysa %100'e ulaşılan adım, değilse adım sınırı |
-| `yol_uzunlugu` | Gerçekten yapılan hücre geçişi (çarpmalar hariç) |
-| `adim_95` | %95 kapsamaya ulaşılan adım |
-| `nihai_kapsama`, `basari`, `tekrar_orani`, `carpma_sayisi` | yardımcı metrikler |
-
-Klasik yöntemler deterministiktir; 100 koşunun çeşitliliği 100 farklı başlangıç noktasından gelir.
-RL ajanları için 100 koşu = eğitim tohumu × başlangıç noktası olarak dağıtılır (`evaluate.evaluate`
-fonksiyonunun `seeds_per_method` parametresi).
-
-## Eğitim (D3QN-PER)
+Training one agent (about 1 hour on an Apple M1 Pro GPU) and the complete set of runs:
 
 ```bash
-caffeinate -i python train.py --seed 0 --out runs/d3qn_per_s0          # ana ajan
-caffeinate -i python train.py --method D3QN --seed 0 --out runs/d3qn_s0 # PER'siz ablasyon
-python train.py --resume runs/d3qn_per_s0                               # kesintiden sonra devam
+python train.py --seed 0 --out runs/my_run --size 20 --total-steps 500000 --egocentric --gamma 0.9 \
+  --shaping-gamma 1.0 --stall-limit 100 --distance-channel relative --visit-channel --revisit-growth
+python train.py --resume runs/my_run        # continue after an interruption
+python tools/run_final.py                   # all runs of the seed study, four in parallel
 ```
 
-| Parametre | Anlamı |
+Add `--method D3QN` for the agent without prioritized replay.
+
+## Environment
+
+| Item | Definition |
 |---|---|
-| `--device auto\|cpu\|mps\|cuda` | Hesap cihazı |
-| `--train-freq 1\|4` | Kaç ortam adımında bir gradyan güncellemesi |
-| `--threads N` | `torch.set_num_threads`; aynı anda birkaç koşu için |
-| `--no-shaping` | Potansiyel tabanlı şekillendirmeyi kapat (varsayılan: açık, Φ = −d/8) |
-| `--shaping-norm K` | Φ = −d / K (varsayılan 8) |
-| `--shaping-gamma G` | F = G·Φ(s′) − Φ(s); varsayılan γ. 1,0 uzak hedefte gidip gelmeyi kârsız yapar |
-| `--stall-limit N` | Eğitimde N adım yeni hücre yoksa bölümü kes (doğrulamada kapalı) |
-| `--macro-action` | 5. eylem: en yakın kapsanmamış/bilinmeyen hücreye en kısa yoldan git (SMDP, γ^k) |
-| `--distance-channel` | Gözleme 6. kanal: en yakın hedefe BFS uzaklık alanı (deneysel) |
-| `--egocentric` | Ağ girdisini robot merkezli görünüme çevir (deneysel) |
-| `--gamma G` | İndirim faktörü (varsayılan 0,99) |
-| `--n-step N` | n-adım getiri (varsayılan 1; 8×8'de n = 3 kötüleştirdi) |
-| `--stop-after N` | Bu süreçte N adım at, checkpoint al ve çık |
+| Observation (7×20×20) | unknown, known free, known obstacle, covered, robot position, *compass*, *visits* |
+| Compass | relative BFS distance to the nearest uncovered or unknown cell, computed only on the robot's own map |
+| Visits | min(n, 10) / 10, where n is the number of times the robot has been in the cell |
+| Actions | up, down, left, right; invalid moves are masked |
+| Reward | new cell +1, revisit −0.1·min(n, 10), collision −1, step −0.01, completion +10, potential-based shaping |
+| End of episode | all reachable cells covered (success), or 4 × the number of reachable cells in steps |
 
-Çıktı klasörü: `config.json`, `ckpt_XXXXXXXX.pt` (tam durum: ağlar, optimizer, PER hafızası ve
-sum-tree, tüm RNG'ler, ortam, kayıtlar; son ikisi tutulur, atomik yazılır), `best.pt` (en iyi
-doğrulama), `final.pt`, `episodes.csv`, `eval.csv`. Doğrulama her 25k adımda, eğitim ve testten
-ayrı 20 haritada (sabit tohum 900000+i) ε = 0,05 ile yapılır; skor ortalama kapsama
-(eşitlikte daha az adım).
+Training maps are generated on the fly with obstacle ratios 0.10, 0.20 and 0.30 in three structures (debris, rooms,
+collapsed building). The test maps in `envs/test_maps/` (0.15, 0.25 and 0.40) are frozen, verified by SHA-256 when
+loaded, and never used for training or model selection.
 
-## Klasör yapısı
+## Repository layout
 
 ```
-agents/          sum_tree, prioritized_buffer, uniform_buffer, networks, d3qn_agent
-train.py         eğitim döngüsü, checkpoint / devam
-runs/            eğitim çıktıları
-envs/            ortam, harita üreteci, test_maps/
-baselines/       klasik yöntemler
-make_test_maps.py, evaluate.py, plots.py, make_gif.py
-tests/           birim testleri
-results/klasik/  runs.csv, summary.csv, curves.npz, figures/
-results/gifs/    karşılaştırma GIF'leri
+envs/        environment, map generator, frozen test maps
+agents/      network, D3QN agent, uniform and prioritized replay buffers, sum-tree
+baselines/   random walk, greedy frontier, online Boustrophedon
+train.py     training loop with validation, checkpoints and resume
+evaluate.py  test protocol          plots.py  figures          make_gif.py  animations
+tools/       diagnostics, training queue, significance tests
+tests/       unit tests
+runs/        trained models with their settings and validation curves
+results/     raw test results and figures
+report/      LaTeX source of the report and its figures
 ```
+
+Code comments, command-line output and result column names are in Turkish; for example `basari` is success,
+`izlem_suresi` is tracking time in steps and `zaman_s` is decision time in seconds.

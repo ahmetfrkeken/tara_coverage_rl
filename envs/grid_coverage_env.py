@@ -15,6 +15,15 @@ Gözlem: (5, H, W) float32
        bilinmeyen hücreye BFS uzaklığı d, değer max(0, 255 − 4d) / 255 (hedefte 1, d ≥ 64'te ve
        bilinen engelde 0). Yalnızca robotun bilgisinden (kanal 0, 2, 3) hesaplanır; gerçek harita
        kullanılmaz. 2. hafta deneyi: ağ uzaktaki sınırın yönünü göremiyordu.
+       distance_channel="relative" (belirgin): robota göre fark v = clip((d_robot − d) / 4, −1, 1),
+       artı = hedefe yaklaşır; engel ve ulaşılamayan hücre −1. Gözlemde (v + 1) / 2 olarak durur
+       (k/255), ağ girişinde yeniden −1…+1 aralığına çevrilir. Komşu farkı 0,016 yerine 0,25.
+    son: (yalnızca visit_channel=True) ziyaret sayısı: min(n, 10) / 10, n = robotun o hücreye kaç kez
+       geldiği (başlangıç 1). Politika deterministik olduğundan ajan döngüde aynı gözlemi görüp aynı
+       kararı veriyordu; bu kanal döngüyü gözlemde görünür yapar.
+
+Ödül seçeneği revisit_growth=True: tekrar cezası ziyaretle büyür, revisit · min(n, 10)
+(n = hücreye önceki geliş sayısı: ilk dönüş −0,1, sonraki −0,2 ... en çok −1,0).
 
 Eylemler: 0 = yukarı, 1 = aşağı, 2 = sol, 3 = sağ
           4 = (yalnızca macro_action=True) "en yakın hedefe git" makro eylemi: robot, bilinen
@@ -41,6 +50,7 @@ from .map_generator import STYLES, generate_map, largest_free_component, reachab
 
 ACTIONS = ((-1, 0), (1, 0), (0, -1), (0, 1))
 ACTION_NAMES = ("yukari", "asagi", "sol", "sag")
+VISIT_CAP = 10   # ziyaret kanalı ve büyüyen tekrar cezası bu sayıda doyar
 MACRO = 4   # "en yakın hedefe git" eyleminin numarası
 
 
@@ -63,6 +73,9 @@ class GridCoverageEnv(gym.Env):
     force_macro = False
     _since_new = 0
     _field = None
+    visit_channel = False
+    revisit_growth = False
+    visits = None
 
     def __init__(self, size: int = 20,
                  rho_choices=(0.10, 0.20, 0.30),
@@ -75,9 +88,11 @@ class GridCoverageEnv(gym.Env):
                  gamma: float = 0.99,
                  shaping_gamma: float | None = None,
                  stall_limit: int | None = None,
-                 distance_channel: bool = False,
+                 distance_channel: bool | str = False,
                  macro_action: bool = False,
                  force_macro: bool = False,
+                 visit_channel: bool = False,
+                 revisit_growth: bool = False,
                  render_mode: str | None = None):
         super().__init__()
         self.size = size
@@ -100,12 +115,16 @@ class GridCoverageEnv(gym.Env):
         # Bu kadar adım üst üste yeni hücre kapsanmazsa bölüm kesilir (sonlanma değil; hedef
         # bootstrap edilir). Yalnızca eğitimde: döngüde harcanan deneyimi azaltır. None → kapalı.
         self.stall_limit = stall_limit
+        if distance_channel not in (False, True, "relative"):
+            raise ValueError(f"distance_channel: False, True ya da 'relative' ({distance_channel!r})")
         self.distance_channel = distance_channel
         self.macro_action = macro_action or force_macro
         self.force_macro = force_macro
+        self.visit_channel = visit_channel
+        self.revisit_growth = revisit_growth
         self.render_mode = render_mode
 
-        n_ch = 6 if distance_channel else 5
+        n_ch = 5 + bool(distance_channel) + bool(visit_channel)
         self.observation_space = spaces.Box(0.0, 1.0, shape=(n_ch, size, size), dtype=np.float32)
         self.action_space = spaces.Discrete(5 if self.macro_action else 4)
         self._fig = None
@@ -140,6 +159,8 @@ class GridCoverageEnv(gym.Env):
         self.known = np.zeros_like(self.grid, dtype=bool)
         self.covered = np.zeros_like(self.grid, dtype=bool)
         self.covered[self.pos] = True
+        self.visits = np.zeros(self.grid.shape, dtype=np.int32)
+        self.visits[self.pos] = 1
         self._reveal()
 
         self.steps = 0
@@ -212,11 +233,14 @@ class GridCoverageEnv(gym.Env):
             self.path_length += 1
             if self.covered[ny, nx]:
                 self.revisits += 1
-                reward += self.rw.revisit
+                n = min(int(self.visits[ny, nx]), VISIT_CAP) if self.revisit_growth else 1
+                reward += self.rw.revisit * n
             else:
                 self.covered[ny, nx] = True
                 reward += self.rw.new_cell
                 new = True
+            if self.visits is not None:          # eski checkpoint'lerdeki ortamlarda yok
+                self.visits[ny, nx] += 1
             self._reveal()
         self.trajectory.append(self.pos)
         self._since_new = 0 if new else self._since_new + 1
@@ -252,7 +276,11 @@ class GridCoverageEnv(gym.Env):
         obs[3] = self.covered
         obs[4][self.pos] = 1.0
         if self.distance_channel:
-            obs = np.concatenate([obs, distance_plane(self._field)[None]])
+            plane = (relative_distance_plane(self._field, self.pos) if self.distance_channel == "relative"
+                     else distance_plane(self._field))
+            obs = np.concatenate([obs, plane[None]])
+        if self.visit_channel:
+            obs = np.concatenate([obs, visit_plane(self.visits)[None]])
         return obs
 
     def _update_field(self):
@@ -401,11 +429,26 @@ def distance_plane(field: np.ndarray) -> np.ndarray:
     return q.astype(np.float32) / 255
 
 
-def add_distance_channel(obs: np.ndarray) -> np.ndarray:
+def relative_distance_plane(field: np.ndarray, pos) -> np.ndarray:
+    """Belirgin uzaklık kanalı: v = clip((d_robot − d) / 4, −1, 1), (v + 1) / 2 olarak k/255'e
+    yuvarlanır (hafızada uint8, kayıpsız). Ulaşılamayan / engel hücre v = −1."""
+    v = np.where(field >= 0, np.clip((int(field[tuple(pos)]) - field) / 4.0, -1.0, 1.0), -1.0)
+    return np.rint((v + 1.0) / 2.0 * 255.0).astype(np.float32) / 255
+
+
+def visit_plane(visits: np.ndarray) -> np.ndarray:
+    """Ziyaret kanalı: min(n, 10) / 10, k/255'e yuvarlanır (hafızada uint8, kayıpsız)."""
+    return np.rint(np.minimum(visits, VISIT_CAP) / VISIT_CAP * 255.0).astype(np.float32) / 255
+
+
+def add_distance_channel(obs: np.ndarray, mode: bool | str = True) -> np.ndarray:
     """5 kanallı gözleme uzaklık kanalını ekler (yalnızca gözlemdeki bilgiyle). Ortamın
     distance_channel=True ile ürettiği gözlemle aynıdır; klasik yöntemlerin koştuğu 5 kanallı
     ortamlarda (evaluate.py, make_gif.py) 6 kanallı ajanı çalıştırmak için."""
     field = distance_field(obs[0] < 0.5, obs[2] > 0.5, obs[3] > 0.5)
+    if mode == "relative":
+        pos = np.unravel_index(int(np.argmax(obs[4])), field.shape)
+        return np.concatenate([obs, relative_distance_plane(field, pos)[None]])
     return np.concatenate([obs, distance_plane(field)[None]])
 
 

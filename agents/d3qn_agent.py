@@ -14,7 +14,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from envs.grid_coverage_env import ACTIONS, MACRO, add_distance_channel, macro_next_action
+from envs.grid_coverage_env import ACTIONS, MACRO, add_distance_channel, macro_next_action, visit_plane
 from .networks import DuelingQNetwork
 
 OBST = 2  # gözlem kanalı: bilinen engel
@@ -51,7 +51,8 @@ def _safe_mask(mask: torch.Tensor) -> torch.Tensor:
 class D3QNAgent:
     def __init__(self, obs_shape=(5, 20, 20), n_actions: int = 4, device: str = "cpu",
                  gamma: float = 0.99, lr: float = 1e-4, grad_clip: float = 10.0,
-                 egocentric: bool = False):
+                 egocentric: bool = False, distance_mode: bool | str | None = None,
+                 visit_channel: bool = False):
         self.obs_shape = tuple(obs_shape)
         self.n_actions = n_actions
         self.device = torch.device(device)
@@ -62,8 +63,14 @@ class D3QNAgent:
         c, h, w = self.obs_shape
         assert h == w, "Kare harita bekleniyor"
         self.egocentric = egocentric
-        self.online = DuelingQNetwork(c, h, n_actions, egocentric=egocentric).to(self.device)
-        self.target = DuelingQNetwork(c, h, n_actions, egocentric=egocentric).to(self.device)
+        # Uzaklık kanalının türü (ortamın distance_channel değeri); verilmezse kanal sayısından
+        self.distance_mode = (c - bool(visit_channel) > 5) if distance_mode is None else distance_mode
+        self.visit_channel = visit_channel
+        signed = self.distance_mode == "relative"
+        self.online = DuelingQNetwork(c, h, n_actions, egocentric=egocentric,
+                                      signed_distance=signed).to(self.device)
+        self.target = DuelingQNetwork(c, h, n_actions, egocentric=egocentric,
+                                      signed_distance=signed).to(self.device)
         self.sync_target()
         self.target.eval()
         # Birleşik (fused) Adam MPS/CUDA'da adımı ~3 kat hızlandırır (M1 Pro: 1,6 → 0,6 ms)
@@ -152,16 +159,20 @@ class D3QNPolicy:
         self.force = bool(cfg.get("force_macro", False))
         self.macro = bool(cfg.get("macro_action", False)) or self.force
         self.agent = D3QNAgent(tuple(state["obs_shape"]), n_actions=5 if self.macro else 4,
-                               device=device, egocentric=bool(cfg.get("egocentric", False)))
+                               device=device, egocentric=bool(cfg.get("egocentric", False)),
+                               distance_mode=cfg.get("distance_channel") or None,
+                               visit_channel=bool(cfg.get("visit_channel", False)))
         self.agent.online.load_state_dict(state["online"])
         self.agent.online.eval()
         self.eps = eps
         self.rng = np.random.default_rng()
         self._in_macro = False
+        self._visits = None
 
     def reset(self, seed=None):
         self.rng = np.random.default_rng(seed)
         self._in_macro = False
+        self._visits = None                  # ziyaret kanalı için politikanın kendi sayacı
 
     def _macro_step(self, obs: np.ndarray):
         """Makro eylemi 4 eylemli ortamda ızgara adımlarına açar (ortamdaki makroyla aynı yol)."""
@@ -172,13 +183,20 @@ class D3QNPolicy:
         return a
 
     def act(self, obs: np.ndarray) -> int:
+        if self.agent.visit_channel:         # her karar anında bulunulan hücre bir kez sayılır
+            if self._visits is None:
+                self._visits = np.zeros(obs.shape[1:], dtype=np.int32)
+            self._visits[np.unravel_index(int(np.argmax(obs[ROBOT])), obs.shape[1:])] += 1
         if self._in_macro:                    # makro sürerken ε uygulanmaz (eğitimdeki gibi)
             a = self._macro_step(obs)
             if a is not None:
                 return a
         x = obs
-        if self.agent.obs_shape[0] == 6 and obs.shape[0] == 5:   # uzaklık kanallı model
-            x = add_distance_channel(obs)
+        if obs.shape[0] == 5:                # ek kanallı modeli 5 kanallı ortamda çalıştır
+            if self.agent.distance_mode:
+                x = add_distance_channel(x, self.agent.distance_mode)
+            if self.agent.visit_channel:
+                x = np.concatenate([x, visit_plane(self._visits)[None]])
         a = self.agent.act(x, mask_from_obs(obs, self.macro, self.force), self.eps, self.rng)
         if a == MACRO:
             a = self._macro_step(obs)

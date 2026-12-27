@@ -51,7 +51,7 @@ DEFAULTS = dict(
     gamma_schedule=None,   # [γ_başlangıç, γ_son, adım_başlangıç, adım_son]: γ bu aralıkta doğrusal artar
     rewards=None,   # None → RewardConfig varsayılanları; dict ile tek tek değiştirilebilir
     potential_shaping=True, shaping_norm=8.0, shaping_gamma=None, stall_limit=None,
-    distance_channel=False, macro_action=False, force_macro=False, n_step=1, egocentric=False, rho_choices=[0.10, 0.20, 0.30], styles=list(STYLES),
+    distance_channel=False, visit_channel=False, revisit_growth=False, macro_action=False, force_macro=False, n_step=1, egocentric=False, rho_choices=[0.10, 0.20, 0.30], styles=list(STYLES),
     fixed_map=False, fixed_map_rho=0.20, fixed_map_style="debris",
     eval_every=25_000, eval_maps=20, eval_eps=0.05,
     ckpt_every=50_000, log_every=5_000, stop_after=None,
@@ -131,9 +131,10 @@ def run_validation(agent: D3QNAgent, val_set: list, eps: float, seed: int = 0,
     Eğitimin RNG'lerine dokunmaz; kendi sabit tohumlu RNG'sini kullanır."""
     rng = np.random.default_rng(seed)
     # Doğrulamada kesme yok (stall_limit kapalı): metrik, değerlendirmedeki gibi tam adım sınırıyla
-    dist = agent.obs_shape[0] > 5
+    dist = agent.distance_mode
     macro = agent.n_actions == 5
-    envs = [GridCoverageEnv(size=g.shape[0], distance_channel=dist, macro_action=macro,
+    envs = [GridCoverageEnv(size=g.shape[0], distance_channel=dist, visit_channel=agent.visit_channel,
+                            macro_action=macro,
                             force_macro=force_macro, gamma=agent.gamma) for g, _ in val_set]
     obs = [e.reset(options={"grid": g, "start": s})[0] for e, (g, s) in zip(envs, val_set)]
     results = [None] * len(envs)
@@ -232,7 +233,7 @@ def train(cfg: dict, resume: str | Path | None = None, verbose: bool = True) -> 
     agent_rng = np.random.default_rng(seed + 1)
 
     size = cfg["size"]
-    obs_shape = (6 if cfg.get("distance_channel") else 5, size, size)
+    obs_shape = (5 + bool(cfg.get("distance_channel")) + bool(cfg.get("visit_channel")), size, size)
     if cfg.get("force_macro"):
         cfg["macro_action"] = True           # katı melez makroyu gerektirir
     n_actions = 5 if cfg.get("macro_action") else 4
@@ -242,7 +243,9 @@ def train(cfg: dict, resume: str | Path | None = None, verbose: bool = True) -> 
             raise ValueError("γ takvimi yalnızca n-adım 1 ve makrosuz eğitimde destekleniyor")
         cfg["gamma"] = float(sched[0])
     agent = D3QNAgent(obs_shape, n_actions=n_actions, device=device, gamma=cfg["gamma"], lr=cfg["lr"],
-                      grad_clip=cfg["grad_clip"], egocentric=bool(cfg.get("egocentric", False)))
+                      grad_clip=cfg["grad_clip"], egocentric=bool(cfg.get("egocentric", False)),
+                      distance_mode=cfg.get("distance_channel") or None,
+                      visit_channel=bool(cfg.get("visit_channel")))
     agent.dynamic_gamma = bool(sched)
     if use_per:
         buffer = PrioritizedReplayBuffer(cfg["buffer_size"], obs_shape, n_actions,
@@ -258,7 +261,9 @@ def train(cfg: dict, resume: str | Path | None = None, verbose: bool = True) -> 
                               potential_shaping=cfg["potential_shaping"],
                               shaping_norm=cfg.get("shaping_norm"), gamma=cfg["gamma"],
                               shaping_gamma=cfg.get("shaping_gamma"), stall_limit=cfg.get("stall_limit"),
-                              distance_channel=bool(cfg.get("distance_channel")),
+                              distance_channel=cfg.get("distance_channel") or False,
+                              visit_channel=bool(cfg.get("visit_channel")),
+                              revisit_growth=bool(cfg.get("revisit_growth")),
                               macro_action=bool(cfg.get("macro_action")),
                               force_macro=bool(cfg.get("force_macro")))
         obs, _ = env.reset(seed=seed, options=reset_opts)
@@ -287,7 +292,7 @@ def train(cfg: dict, resume: str | Path | None = None, verbose: bool = True) -> 
     sg = cfg.get("shaping_gamma")
     sg_txt = f" (F içinde g = {sg})" if sg is not None else ""
     rw = RewardConfig(**(cfg.get("rewards") or {}))
-    log(f"Ödül: yeni {rw.new_cell} | tekrar {rw.revisit} | çarpma {rw.collision} | "
+    log(f"Ödül: yeni {rw.new_cell} | tekrar {rw.revisit}{' × ziyaret (en çok 10)' if cfg.get('revisit_growth') else ''} | çarpma {rw.collision} | "
         f"adım {rw.step} | tamamlama {rw.complete}")
     log(f"Yöntem {cfg['method']} | {size}×{size} | tohum {seed} | cihaz {device} | "
         f"iş parçacığı {torch.get_num_threads()} | train-freq {cfg['train_freq']} | "
@@ -295,7 +300,7 @@ def train(cfg: dict, resume: str | Path | None = None, verbose: bool = True) -> 
         f"{' (norm ' + str(cfg.get('shaping_norm')) + ')' if cfg.get('shaping_norm') else ''}"
         f"{sg_txt} | "
         f"γ {cfg['gamma'] if not sched else f'{sched[0]} → {sched[1]} ({int(sched[2]):,}–{int(sched[3]):,})'} | kesme {cfg.get('stall_limit') or 'yok'} | "
-        f"{obs_shape[0]} kanal | {n_actions} eylem{' (katı melez)' if cfg.get('force_macro') else ''} | n-adım {cfg.get('n_step', 1)} | {'egosentrik' if cfg.get('egocentric') else 'mutlak'} gözlem | çıktı {out}")
+        f"{obs_shape[0]} kanal{' (belirgin uzaklık)' if cfg.get('distance_channel') == 'relative' else ''}{' (ziyaret sayısı)' if cfg.get('visit_channel') else ''} | {n_actions} eylem{' (katı melez)' if cfg.get('force_macro') else ''} | n-adım {cfg.get('n_step', 1)} | {'egosentrik' if cfg.get('egocentric') else 'mutlak'} gözlem | çıktı {out}")
 
     n_step, gamma = int(cfg.get("n_step", 1)), cfg["gamma"]
 
@@ -485,8 +490,13 @@ def parse_args(argv=None):
                     help="F = g·Φ(s') − Φ(s) içindeki g (varsayılan: γ); 1,0 gidip gelmeyi kârsız yapar")
     ap.add_argument("--stall-limit", type=int,
                     help="eğitimde bu kadar adım yeni hücre yoksa bölümü kes (varsayılan: kapalı)")
-    ap.add_argument("--distance-channel", action="store_true", default=None,
-                    help="gözleme 6. kanal: en yakın hedefe BFS uzaklık alanı (deneysel)")
+    ap.add_argument("--distance-channel", nargs="?", const=True, choices=["relative"], default=None,
+                    help="gözleme 6. kanal: en yakın hedefe BFS uzaklık alanı (deneysel); "
+                         "'relative': robota göre belirgin fark")
+    ap.add_argument("--visit-channel", action="store_true", default=None,
+                    help="gözleme son kanal: her hücreye kaç kez gelindiği, min(n, 10) / 10")
+    ap.add_argument("--revisit-growth", action="store_true", default=None,
+                    help="tekrar cezası ziyaretle büyür: revisit · min(n, 10)")
     ap.add_argument("--macro-action", action="store_true", default=None,
                     help="5. eylem: en yakın kapsanmamış/bilinmeyen hücreye en kısa yoldan git")
     ap.add_argument("--force-macro", action="store_true", default=None,

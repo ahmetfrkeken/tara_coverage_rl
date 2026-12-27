@@ -9,11 +9,13 @@ Her yöntem aynı 100 başlangıç noktasını kullanır. RL ajanları eklendiğ
     summary.csv       ortam × yöntem medyan / ortalama / std / başarı oranı
 
 Çalıştırma:  python evaluate.py --tag klasik
+             python evaluate.py --tag final --rl     (klasikler + eğitilmiş D3QN-PER ve D3QN)
 """
 from __future__ import annotations
 
 import argparse
 import time
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +26,35 @@ from envs.grid_coverage_env import GridCoverageEnv
 from make_test_maps import load_test_maps
 
 ENV_LABELS = {"kolay": "Kolay", "orta": "Orta", "zor": "Zor"}
+
+# 3. haftanın eğitimleri: yöntem → {eğitim tohumu: koşu klasörü}. Her klasörden best.pt kullanılır.
+RL_RUNS = {
+    "D3QN-PER": {0: "runs/pilot20_J_visit", 1: "runs/final_d3qn_per_s1",
+                 2: "runs/final_d3qn_per_s2", 3: "runs/final_d3qn_per_s3"},
+    "D3QN": {s: f"runs/final_d3qn_s{s}" for s in range(4)},
+}
+RL_EPS = 0.05
+
+
+def rl_methods(runs: dict = RL_RUNS, eps: float = RL_EPS):
+    """(yöntemler, tohumlar): evaluate() için eğitilmiş ajanlar. Karar süresi klasiklerle aynı koşulda
+    ölçülsün diye CPU'da ve tek iş parçacığında çalışır; her model bir kez yüklenir."""
+    import torch
+
+    from agents import D3QNPolicy
+    torch.set_num_threads(1)
+    methods, seeds = {}, {}
+    for name, paths in runs.items():
+        policies = {}
+        for s, path in paths.items():
+            state = torch.load(Path(path) / "best.pt", map_location="cpu", weights_only=False)
+            cfg = state["config"]
+            if cfg["method"] != name or cfg["seed"] != s:
+                raise ValueError(f"{path}: beklenen {name} tohum {s}, bulunan {cfg['method']} tohum {cfg['seed']}")
+            policies[s] = D3QNPolicy(Path(path) / "best.pt", eps=eps, device="cpu")
+        methods[name] = lambda seed, p=policies: p[seed]
+        seeds[name] = list(paths)
+    return methods, seeds
 
 
 def run_episode(env: GridCoverageEnv, policy, grid, start, seed: int):
@@ -93,7 +124,7 @@ def evaluate(methods: dict, test_maps: dict, n_runs: int = 100, seeds_per_method
             sub = pd.DataFrame(rows[-len(starts):])
             print(f"  {env_name:5s} | {m_name:14s} | başarı {sub.basari.mean():5.0%} | "
                   f"medyan izlem {sub.izlem_suresi.median():6.0f} adım | "
-                  f"yol {sub.yol_uzunlugu.median():6.0f} | {time.perf_counter() - t0:5.1f} s")
+                  f"yol {sub.yol_uzunlugu.median():6.0f} | {time.perf_counter() - t0:5.1f} s", flush=True)
     return pd.DataFrame(rows), curves
 
 
@@ -107,18 +138,32 @@ def summarize(df: pd.DataFrame) -> pd.DataFrame:
     return out.reset_index()
 
 
+def _evaluate_map(job):
+    """Tek haritanın bütün yöntemleri (ayrı süreçte çalışır; aynı haritada yöntemler aynı koşulda ölçülür)."""
+    map_name, n_runs, rl = job
+    # Rastgele yürüyüşte her koşu farklı tohum alır (run_episode içinde policy.reset(seed))
+    methods = {name: (lambda seed, cls=cls: cls()) for name, cls in BASELINES.items()}
+    seeds = {}
+    if rl:
+        agents, seeds = rl_methods()
+        methods = {**agents, **methods}
+    return evaluate(methods, {map_name: load_test_maps()[map_name]}, n_runs, seeds_per_method=seeds)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tag", default="klasik")
     ap.add_argument("--n-runs", type=int, default=100)
+    ap.add_argument("--rl", action="store_true", help="eğitilmiş RL ajanlarını da çalıştır (RL_RUNS)")
     args = ap.parse_args()
 
-    test_maps = load_test_maps()
-    methods = {name: (lambda seed, cls=cls: cls()) for name, cls in BASELINES.items()}
-    # Rastgele yürüyüşte her koşu farklı tohum alır (run_episode içinde policy.reset(seed))
-
-    print(f"Değerlendirme: {len(test_maps)} ortam × {len(methods)} yöntem × {args.n_runs} koşu")
-    df, curves = evaluate(methods, test_maps, args.n_runs)
+    names = list(load_test_maps())
+    n_methods = len(BASELINES) + (len(RL_RUNS) if args.rl else 0)
+    print(f"Değerlendirme: {len(names)} ortam × {n_methods} yöntem × {args.n_runs} koşu", flush=True)
+    with ProcessPoolExecutor(max_workers=len(names)) as pool:
+        parts = list(pool.map(_evaluate_map, [(n, args.n_runs, args.rl) for n in names]))
+    df = pd.concat([d for d, _ in parts], ignore_index=True)
+    curves = {k: v for _, c in parts for k, v in c.items()}
 
     out = Path("results") / args.tag
     out.mkdir(parents=True, exist_ok=True)

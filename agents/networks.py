@@ -23,7 +23,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-OBST, ROBOT = 2, 4
+OBST, ROBOT, DIST = 2, 4, 5
 
 
 def egocentric_view(x: torch.Tensor) -> torch.Tensor:
@@ -44,8 +44,10 @@ def egocentric_view(x: torch.Tensor) -> torch.Tensor:
 
 class DuelingQNetwork(nn.Module):
     def __init__(self, in_channels: int = 5, size: int = 20, n_actions: int = 4, hidden: int = 256,
-                 egocentric: bool = False):
+                 egocentric: bool = False, signed_distance: bool = False):
         super().__init__()
+        # Belirgin uzaklık kanalı gözlemde (v + 1) / 2 olarak saklanır; burada v'ye geri çevrilir
+        self.signed_distance = signed_distance
         self.egocentric = egocentric
         in_size = 2 * size - 1 if egocentric else size
         self.features = nn.Sequential(
@@ -61,6 +63,8 @@ class DuelingQNetwork(nn.Module):
         self.advantage = nn.Sequential(nn.Linear(n_flat, hidden), nn.ReLU(), nn.Linear(hidden, n_actions))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.signed_distance:
+            x = torch.cat([x[:, :DIST], 2.0 * x[:, DIST:DIST + 1] - 1.0, x[:, DIST + 1:]], dim=1)
         if self.egocentric:
             x = egocentric_view(x)
         z = self.features(x)

@@ -1,0 +1,329 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figures/}}
+
+\begin{document}
+
+\title{Complete Coverage of Unknown Disaster Environments with Deep Reinforcement Learning: Diagnosing and Removing Policy Loops}
+
+% TODO: fill in your name, student number, department and e-mail
+\author{\IEEEauthorblockN{{[Name Surname]}}
+\IEEEauthorblockA{{[Student Number]}\\
+{[Department]}, Bursa Technical University, Bursa, Turkey\\
+{[e-mail address]}}}
+
+\maketitle
+
+\begin{abstract}
+After a disaster, a search robot must visit every reachable part of a building whose map is no longer valid. We study this complete coverage problem on unknown $20\times20$ grid maps with obstacles, where the robot sees only its $3\times3$ neighbourhood. The controller is a Dueling Double Deep Q-Network with Prioritized Experience Replay (D3QN-PER), implemented from scratch, in which every movement is chosen by the learned network. Early versions covered more than 80\% of a map but almost never finished it. We trace this failure to deterministic loops: the observation did not show how often a cell had been visited, so the agent repeated the same decision in the same state. Adding a visit-count channel and a revisit penalty that grows with the number of visits, next to a relative distance channel, raised the success rate on 60 unseen maps from 12.5\% to 100\% for one training seed, and to 96.7\% on average over four seeds. In a final test with 100 runs per method on each of three frozen maps, the learned agents completed 580 of 600 runs, while a random walk completed none. Two results are negative and are reported as such: prioritized replay did not improve on uniform replay, and online Boustrophedon and greedy frontier planners still covered every map with significantly fewer steps.
+\end{abstract}
+
+\begin{IEEEkeywords}
+coverage path planning, deep reinforcement learning, dueling double DQN, prioritized experience replay, mobile robots, search and rescue
+\end{IEEEkeywords}
+
+\section{Introduction}
+Coverage path planning (CPP) asks for a path that visits every reachable point of an area~\cite{galceran2013survey}. It is needed in cleaning, lawn mowing and inspection, and also in search and rescue, where an unvisited corner may hide a victim. After an earthquake the original floor plan cannot be trusted: walls have fallen, doors are blocked and debris covers the floor. The robot must therefore plan online, while it discovers the map.
+
+Classical online planners solve this with fixed rules, such as sweeping back and forth and then travelling to the nearest uncovered cell~\cite{viet2013ba}. Deep reinforcement learning (RL) is an attractive alternative because the behaviour is learned from a reward and could be extended to objectives that are difficult to write as rules. Complete coverage is, however, a hard task for RL. The reward is dense at the beginning, when almost every step reaches a new cell, and sparse at the end, when a few remaining cells are far away. An agent may cover most of the map and still never finish.
+
+This work asks whether a value-based agent can finish the task when \emph{every} movement is selected by the learned network, without handing control to a classical planner. Its contributions are:
+\begin{itemize}
+\item a disaster-themed simulation environment with three obstacle structures, partial observation, frozen test maps and classical baselines;
+\item a from-scratch D3QN-PER agent with a robot-centred input;
+\item a diagnosis showing that the unfinished runs are caused by policy loops, and a remedy based on visit information;
+\item an evaluation with four training seeds and 100 runs per method and map, including an ablation of prioritized replay and results that do not favour the proposed agent.
+\end{itemize}
+
+The source code, trained models and raw test results are available at \url{https://github.com/ahmetfrkeken/tara_coverage_rl}.
+
+\section{Related Work}
+\subsection{Classical Coverage}
+Galceran and Carreras~\cite{galceran2013survey} survey CPP methods for robotics. For unknown workspaces, BA*~\cite{viet2013ba} combines boustrophedon (back-and-forth) motion with A* search: the robot sweeps until it is enclosed by covered cells and then travels to a new starting point. Yamauchi~\cite{yamauchi1997frontier} introduced frontier-based exploration, in which the robot moves to the boundary between known free space and unexplored space. Our two classical baselines are simplified members of these families.
+
+\subsection{Reinforcement Learning for Coverage}
+Krishna Lakshmanan \emph{et al.}~\cite{lakshmanan2020tetromino} applied RL to complete coverage with a shape-changing cleaning robot. Theile \emph{et al.}~\cite{theile2020uav} trained a deep RL agent for UAV coverage under varying power constraints. Jonnarth \emph{et al.}~\cite{jonnarth2024coverage} studied unknown environments and proposed an egocentric map representation based on frontiers together with a total-variation reward that promotes complete coverage; they report better performance than earlier RL approaches and specialized methods. Garrido-Casta\~neda \emph{et al.}~\cite{garrido2025actor} compared the actor--critic methods A2C and PPO on a cell-based coverage task. Chen \emph{et al.}~\cite{chen2025lawn} added an intrinsic reward based on state novelty to a DQN for lawn mowing. Xue \emph{et al.}~\cite{xue2025energy} combined Q-learning with prioritized replay and a memory network and evaluated it in simulated post-disaster scenarios.
+
+Prioritized replay and dueling networks are common in this field. Ni \emph{et al.}~\cite{ni2025uav} used a dueling DQN with prioritized replay for multi-UAV coverage, Zhang \emph{et al.}~\cite{zhang2026lawn} extended DQN for lawn coverage, and G\"ok~\cite{gok2024d3qn} used D3QN with prioritized replay for point-to-point planning in dynamic environments. Two ideas from this literature are closely related to our solution: the egocentric map~\cite{jonnarth2024coverage}, and rewarding novelty~\cite{chen2025lawn}, of which our growing revisit penalty is a simple counterpart. We focus on \emph{why} a value-based agent fails to finish, and we isolate the effect of prioritized replay with multiple seeds.
+
+\section{Problem Formulation}
+\subsection{Environment}
+The world is a grid of $H\times W=20\times20$ cells, each free or occupied. The robot starts at a random free cell of the largest connected region and moves to one of its four neighbours at each step. A square sensor with radius $r=1$ reveals the surrounding $3\times3$ cells. The true map is known only to the simulator. An episode succeeds when all $N$ reachable cells have been visited, and is stopped after $4N$ steps otherwise.
+
+Every training episode uses a newly generated map with an obstacle ratio $\rho\in\{0.10,0.20,0.30\}$ and one of three structures: \emph{debris} (open space with scattered clusters), \emph{rooms} (rooms and corridors with some blocked doors) and \emph{collapsed} (broken walls, large debris, narrow passages and dead ends). Maps whose largest free region contains less than 60\% of the free cells are rejected.
+
+Three test maps were generated once, frozen, and verified with a hash before use (Fig.~\ref{fig:maps}). They were not used for training, model selection or tuning. The easy and medium maps lie between the training obstacle ratios, whereas the hard map ($\rho=0.40$) lies outside the training range.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{test_maps.pdf}
+\caption{Frozen test maps. Black: obstacle; grey: free but unreachable.}
+\label{fig:maps}
+\end{figure}
+
+\subsection{Decision Process}
+The task is modelled as a Markov decision process whose state is approximated by everything the robot has observed so far.
+
+\textbf{Actions.} Up, down, left and right. Moves into known obstacles or outside the map are masked, both when acting and when computing learning targets.
+
+\textbf{Observation.} A tensor of size $7\times20\times20$. Five binary channels mark the unknown cells, the known free cells, the known obstacles, the covered cells and the robot position. Two further channels summarize what remains to be done and what has been done already:
+\begin{itemize}
+\item \emph{Compass}, a relative distance channel. Let $d(c)$ be the breadth-first-search (BFS) distance from cell $c$ to the nearest uncovered or unknown cell, computed only on the robot's own map. The channel is
+\begin{equation}
+v(c)=\operatorname{clip}\!\left(\frac{d(c_{\text{robot}})-d(c)}{4},\,-1,\,1\right),
+\label{eq:compass}
+\end{equation}
+so a neighbour that brings the robot closer to unfinished work has a positive value. Obstacles are set to $-1$.
+\item \emph{Visits}, $\min(n(c),10)/10$, where $n(c)$ is the number of times the robot has been at $c$.
+\end{itemize}
+
+The compass is a hand-designed planning feature. It does not select actions, but it does tell the network which direction is promising, and Section~\ref{sec:ablation} shows that it matters.
+
+\textbf{Reward.} The reward at step $t$ is
+\begin{equation}
+r_t = r_{\text{step}} + r_{\text{move}} + r_{\text{end}} + F_t ,
+\label{eq:reward}
+\end{equation}
+with $r_{\text{step}}=-0.01$, $r_{\text{end}}=+10$ on completion, and
+\begin{equation}
+r_{\text{move}}=
+\begin{cases}
++1 & \text{new cell},\\
+-0.1\,\min(n,10) & \text{cell already visited $n$ times},\\
+-1 & \text{collision}.
+\end{cases}
+\label{eq:move}
+\end{equation}
+The shaping term follows the potential-based form~\cite{ng1999shaping}
+\begin{equation}
+F_t = g\,\Phi(s_{t+1})-\Phi(s_t),\qquad \Phi(s)=-\frac{d(c_{\text{robot}})}{8}.
+\label{eq:shaping}
+\end{equation}
+
+Policy invariance is guaranteed for $g=\gamma$~\cite{ng1999shaping}. With $g=\gamma<1$, however, moving \emph{away} from the target, from distance $d$ to $d+1$, yields $F=\left(d(1-\gamma)-\gamma\right)/8$, which is positive for $d>\gamma/(1-\gamma)$, i.e.\ $d>9$ when $\gamma=0.9$. The immediate shaping signal then points in the wrong direction exactly when the remaining cells are far away. We therefore use $g=1$, for which the shaping terms of any round trip sum to zero. This gives up the formal invariance guarantee in exchange for a consistent signal.
+
+\section{Method}
+\subsection{Learning Algorithm}
+The agent extends the deep Q-network (DQN)~\cite{mnih2015dqn} with three components.
+
+\textbf{Double DQN}~\cite{hasselt2016double} separates action selection from action evaluation. With online parameters $\theta$ and target parameters $\theta^-$, the target is
+\begin{align}
+a^* &= \operatorname*{arg\,max}_{a\in\mathcal{A}(s')} Q(s',a;\theta),\\
+y &= r+\gamma\,(1-\mathrm{term})\,Q(s',a^*;\theta^-),
+\label{eq:target}
+\end{align}
+where $\mathcal{A}(s')$ is the set of unmasked actions. Reaching a time limit is not a terminal state, so the target is still bootstrapped in that case~\cite{pardo2018time}.
+
+\textbf{Dueling architecture}~\cite{wang2016dueling} splits the network output into a state value and an advantage,
+\begin{equation}
+Q(s,a)=V(s)+A(s,a)-\tfrac{1}{|\mathcal{A}|}\textstyle\sum_{a'}A(s,a').
+\end{equation}
+
+\textbf{Prioritized experience replay}~\cite{schaul2016per} samples transition $i$ with probability $P(i)=p_i^{\alpha}/\sum_k p_k^{\alpha}$, where $p_i=|\delta_i|+\varepsilon_p$ and $\delta_i$ is the temporal-difference error. The bias is corrected with importance weights $w_i=(N_{\text{buf}}P(i))^{-\beta}$, and the loss is $w_i$ times the Huber loss of $\delta_i$. Sampling uses a sum-tree. We normalize $w_i$ by the largest weight in the \emph{batch}. Normalizing over the whole buffer stopped learning in our setting: many transitions are deterministic and quickly reach a near-zero error, and one such transition reduced the average weight to about $0.003$.
+
+\subsection{Network}
+Before the first layer, the observation is shifted so that the robot is always at the centre of a $39\times39$ canvas; cells outside the map are marked as obstacles. A rule such as ``the left neighbour is new'' then always refers to the same input position and does not have to be learned separately for each of the 400 robot positions. Without this view, the agent reached at most 16\% validation coverage in 300k steps.
+
+The $7\times39\times39$ input passes through three $3\times3$ convolutions (32, 64 and 64 filters; strides 1, 2 and 2) with ReLU activations. The resulting 6400 features feed two streams with 256 hidden units each, one for $V$ and one for $A$. The network has 3.34 million parameters.
+
+\subsection{Training}
+Table~\ref{tab:hyper} lists the settings. Training episodes are also cut after 100 consecutive steps without a new cell, which limits the amount of loop experience in the buffer; this rule is not active during validation or testing. Every 25k steps the agent is validated on 20 separate maps, and the model with the highest mean coverage (ties broken by fewer steps) is kept. The implementation uses PyTorch and is covered by 72 automated tests.
+
+The discount factor deserves a comment. A larger $\gamma$ looks natural for a long task, but with $\gamma=0.99$ an early version of the agent became \emph{worse} as exploration decreased: its validation coverage fell from 65\% at the first validation to 51\% after 425k steps. With $\gamma=0.9$ and otherwise equal settings it reached 87\% in the same period. We therefore kept $\gamma=0.9$ and let the compass and the shaping term carry the long-range information.
+
+\begin{table}[t]
+\caption{Training Settings}
+\label{tab:hyper}
+\centering
+\begin{tabular}{ll}
+\toprule
+Parameter & Value \\
+\midrule
+Environment steps & 500\,000 \\
+Discount factor $\gamma$ & 0.9 \\
+Optimizer, learning rate & Adam, $10^{-4}$ \\
+Batch size / buffer size & 64 / 100\,000 \\
+Learning starts / update interval & 5\,000 / every 4 steps \\
+Target network copy & every 2\,000 steps \\
+Exploration $\varepsilon$ & $1.0\rightarrow0.05$ in 300k steps \\
+Gradient norm limit & 10 \\
+PER $\alpha$, $\beta$, $\varepsilon_p$ & 0.6, $0.4\rightarrow1.0$, $10^{-6}$ \\
+Training seeds & 4 per method \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Why the Agent Did Not Finish}
+\label{sec:ablation}
+\subsection{Diagnosis}
+With the five basic channels, the agent reached a best validation coverage of about 91\% but at most one of the 20 validation maps was completed. Adding the compass improved this only slightly. Two observations located the cause.
+
+First, the network is able to represent the missing skill. When the same architecture was trained with supervision to predict the BFS direction towards the nearest target, it was correct in 95.7\% of the unseen cases without the compass and in 100\% with it, compared with about 80\% for RL agents trained without the relative compass.
+
+Second, the errors that remained were \emph{repeated}. The greedy policy is deterministic. If the agent makes a wrong decision in a covered area, it moves back and forth between a few cells, and because its observation does not change, neither does its decision (Fig.~\ref{fig:loops}, left). To test this explanation without retraining, we subtracted $0.3\,n(c)$ from the Q-value of moving to cell $c$ at test time. On 20 unseen maps with three runs each, success rose from 15\% to 98\%. The knowledge was largely present, and the loops prevented its use.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{loops.pdf}
+\caption{Visits per cell on the same unseen map, one run per agent. Left: compass only; the agent loops until the step limit. Right: compass and visit information. Blue crosses: cells never reached.}
+\label{fig:loops}
+\end{figure}
+
+\subsection{Remedy and Ablation}
+Instead of keeping this test-time rule, we gave the agent the information and the incentive to learn it: the visit channel, and the revisit penalty in~\eqref{eq:move} that grows with $n$ (it was a constant $-0.1$ before). A loop now changes the observation and becomes more expensive at every pass.
+
+Table~\ref{tab:ablation} and Fig.~\ref{fig:ablation} show the effect. Without visit information, no map or few maps are completed. With visits but no compass, 55\% are completed, which is \emph{below} the 84\% of a simple rule that always moves to the least-visited neighbour. Only the combination clearly exceeds this rule, in both success and steps. The two visit-related changes were introduced together, so their individual effects are not separated here. Increasing $\gamma$ to 0.95 was worse.
+
+\begin{table}[t]
+\caption{Feature Ablation on 60 Unseen Maps (Two Runs Each)}
+\label{tab:ablation}
+\centering
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccc}
+\toprule
+Variant (one training seed) & Cov. [\%] & Success [\%] & Steps \\
+\midrule
+No compass, no visits$^{\dagger}$ & 81.2 & 0.0 & 1200 \\
+Absolute distance channel$^{\dagger}$ & 80.8 & 0.0 & 1200 \\
+Compass only & 86.5 & 12.5 & 1133 \\
+Visits only & 98.5 & 55.0 & 957 \\
+Compass + visits, $\gamma=0.95$ & 99.2 & 90.8 & 656 \\
+\textbf{Compass + visits (proposed)} & \textbf{100.0} & \textbf{100.0} & \textbf{554} \\
+\midrule
+Least-visited neighbour (no RL) & 99.4 & 84.2 & 919 \\
+Greedy frontier (no RL) & 100.0 & 100.0 & 406 \\
+\bottomrule
+\multicolumn{4}{p{0.95\columnwidth}}{\footnotesize Steps: mean, unfinished runs counted at the step limit. All methods use 5\% random actions. $^{\dagger}$Trained for 1M steps, all others for 500k.}
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{ablation.pdf}
+\caption{Validation success during training for the feature ablation (one seed each, 20 maps). The grey curve stays at or near zero.}
+\label{fig:ablation}
+\end{figure}
+
+\section{Experiments}
+\subsection{Protocol}
+We compare five methods. \textbf{D3QN-PER} is the proposed agent. \textbf{D3QN} is identical but samples the buffer uniformly. \textbf{Boustrophedon} is a simplified online BA*~\cite{viet2013ba}: it moves to an uncovered neighbour in a fixed order of priority and otherwise follows the BFS path to the nearest uncovered cell. \textbf{Greedy frontier} always follows the BFS path to the nearest uncovered cell. \textbf{Random} selects a valid move uniformly.
+
+Each method is run 100 times on each test map from the same 100 starting cells. For the learned methods, the runs are divided among the four training seeds (25 starts each), so the results include training variability. Learned agents act with $\varepsilon=0.05$; the classical methods are deterministic. We report the success rate, the \emph{tracking time} (steps until completion, or the step limit for unfinished runs) and the \emph{decision time} (total computation of the policy in a run, on one CPU thread of an Apple M1 Pro). Path length equals tracking time here because masked actions prevent collisions. Differences are tested with the two-sided Mann--Whitney U test~\cite{mann1947test}, with Holm correction over the 18 comparisons for each metric. The effect size $A_{12}$ is the probability that a run of the first method is shorter than a run of the second.
+
+\subsection{Effect of Prioritized Replay}
+Fig.~\ref{fig:training} and Table~\ref{tab:per} compare the two replay strategies before the final test. For the selected models, uniform replay is better: all four D3QN seeds need fewer steps than all four D3QN-PER seeds ($p=0.029$, Mann--Whitney on seed means). For the models at the end of training, the difference disappears. Prioritized replay therefore gave no benefit in this task, and the advantage of uniform replay is limited to models selected early in training.
+
+Fig.~\ref{fig:training} also shows that longer training did not shorten the paths. The uniform agent needed 489 validation steps on average after 75k training steps and about 570 at the end. The increase coincides with the decay of $\varepsilon$, but we did not test whether this is the cause.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{training.pdf}
+\caption{Validation performance during training. Lines: mean of four seeds; bands: minimum and maximum.}
+\label{fig:training}
+\end{figure}
+
+\begin{table}[t]
+\caption{Replay Strategies on 60 Unseen Maps (Four Seeds)}
+\label{tab:per}
+\centering
+\begin{tabular}{llcc}
+\toprule
+Model & Method & Success [\%] & Steps \\
+\midrule
+Selected on & D3QN-PER & 96.7 & 558 \\
+validation & D3QN & \textbf{98.8} & \textbf{508} \\
+\midrule
+After 500k & D3QN-PER & 97.7 & 567 \\
+steps & D3QN & 97.1 & 568 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Final Test}
+Table~\ref{tab:final} and Figs.~\ref{fig:box}--\ref{fig:coverage} summarize the 1500 runs on the frozen maps.
+
+\begin{table*}[t]
+\caption{Final Test on the Frozen Maps (100 Runs per Method and Map)}
+\label{tab:final}
+\centering
+\begin{tabular}{lccccccccc}
+\toprule
+ & \multicolumn{3}{c}{Success [\%]} & \multicolumn{3}{c}{Tracking time, median [steps]} & \multicolumn{3}{c}{Decision time, mean [ms]} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+Method & Easy & Medium & Hard & Easy & Medium & Hard & Easy & Medium & Hard \\
+\midrule
+D3QN-PER & 100 & 96 & 89 & 545.5 & 596.0 & 447.5 & 791 & 922 & 656 \\
+D3QN (uniform replay) & 100 & 100 & 95 & 511.5 & 546.5 & 379.5 & 698 & 684 & 577 \\
+Boustrophedon & 100 & 100 & 100 & \textbf{402.0} & \textbf{390.0} & \textbf{286.5} & \textbf{4.9} & \textbf{6.0} & \textbf{4.8} \\
+Greedy frontier & 100 & 100 & 100 & 409.0 & 407.0 & 290.0 & 7.6 & 9.8 & 5.7 \\
+Random & 0 & 0 & 0 & 1340.0$^{*}$ & 1200.0$^{*}$ & 784.0$^{*}$ & 11.5 & 10.4 & 7.1 \\
+\bottomrule
+\multicolumn{10}{l}{\footnotesize $^{*}$Step limit; the random walk covered 68.6\%, 34.4\% and 36.2\% of the easy, medium and hard map on average.}
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{box_steps.pdf}
+\caption{Tracking time in the final test. Each dot is one run; unfinished runs appear at the step limit. Random is omitted because it never finished.}
+\label{fig:box}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{bars.pdf}
+\caption{Decision time (logarithmic axis) and tracking time in the final test. Bars: mean; error bars: standard deviation over 100 runs.}
+\label{fig:bars}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{coverage.pdf}
+\caption{Coverage over time in the final test. Lines: mean of 100 runs; bands: 95\% confidence interval.}
+\label{fig:coverage}
+\end{figure*}
+
+\textbf{Learned agents and random walk.} The learned agents completed 580 of 600 runs, and the random walk none of 300. On the hard map, which is denser than any training map, D3QN-PER completed 89\% and D3QN 95\% of the runs. The failures there differ in severity: most ended above 80\% coverage, but the worst run stopped at 44\%.
+
+\textbf{Uniform and prioritized replay.} D3QN was faster than D3QN-PER on all three maps ($A_{12}=0.81$, $0.75$ and $0.78$; adjusted $p<0.001$), in agreement with Table~\ref{tab:per}.
+
+\textbf{Learned agents and classical planners.} Both classical planners completed every run and needed fewer steps than both learned agents on every map (adjusted $p<0.001$). Compared with Boustrophedon, the median tracking time of D3QN was 27\%, 40\% and 32\% longer on the easy, medium and hard maps. Boustrophedon was also slightly faster than greedy frontier (adjusted $p<0.005$).
+
+\textbf{Decision time.} The learned agents need about 1.4\,ms per step on a CPU, roughly 70 to 160 times more per run than the classical planners. At this scale, both are fast enough for a mobile robot.
+
+\section{Discussion}
+\subsection{What the Results Support}
+The main positive result is about the \emph{completion} of coverage. A value-based agent that chooses each move by itself can finish unknown maps reliably, provided that its observation contains what is needed to leave a loop. The failure looked like a problem of reward design or training length, and we spent most of the project changing discount factors, shaping strength and completion bonuses without success. It was a problem of missing state information: two situations that required different actions looked identical to the agent.
+
+The absence of a benefit from prioritized replay is plausible here. New cells give frequent rewards, so informative transitions are not rare, and rare informative transitions are the situation for which prioritization is designed. We did not test this explanation directly.
+
+\subsection{Why the Classical Planners Are Still Ahead}
+We compared one D3QN-PER agent with greedy frontier on 20 unseen maps. Of about 174 additional steps, 106 came from longer travel to the next target, 43 from moving away from the target, 17 from passing an uncovered neighbour and 8 from random actions. The last 5\% of the map took 140 steps for the agent and 40 for the greedy planner. The agent lost most of its time in travel, which is exactly the part that BFS solves optimally on the known map. On a small grid with perfect sensing, this leaves little room for learning to improve on a classical planner.
+
+\subsection{Limitations}
+\begin{itemize}
+\item The compass is computed with BFS. The agent is therefore not free of planning knowledge, although no planner selects its actions.
+\item The learned agents were tested with 5\% random actions and the classical planners without, which is a small disadvantage for the learned agents.
+\item The 25 runs that share a training seed are not fully independent, so the $p$-values of the final test are optimistic. The comparison of seed means in Table~\ref{tab:per} does not have this problem but uses only four seeds.
+\item Feature ablations and the step analysis above use one training seed.
+\item The final test uses three maps of one size, with perfect sensing, motion and localization. Turning cost and energy are ignored.
+\end{itemize}
+
+\section{Conclusion}
+We developed a D3QN-PER agent for complete coverage of unknown disaster environments and followed its main failure to deterministic loops caused by missing visit information. A visit channel and a growing revisit penalty turned an agent that rarely finished into one that completed 96.7\% of the runs on unseen maps on average over four seeds. Prioritized replay did not help, and classical planners still found shorter paths. For pure coverage of a small static grid, we would therefore recommend a classical planner. Learning becomes more interesting when the objective goes beyond visiting every cell. The next step is to search rooms in the order in which victims are likely to be found, where a fixed sweep has no notion of priority.
+
+% Check the course policy on AI tools. If disclosure is required (IEEE asks for it), uncomment and adapt:
+% \section*{Acknowledgment}
+% An AI assistant (Claude, Anthropic) was used for programming support, experiment analysis and
+% drafting of this report. The author reviewed the content and is responsible for it.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

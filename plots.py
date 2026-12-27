@@ -25,9 +25,9 @@ ENV_KEYS = {"Kolay": "kolay", "Orta": "orta", "Zor": "zor"}
 # Renk yöntemi (varlığı) izler, sırayı değil: bir yöntem hangi grafikte olursa olsun aynı renktir.
 METHOD_COLORS = {
     "D3QN-PER": "#257de0",        # ana ajan (2. hafta)
+    "D3QN": "#6a4ce2",            # PER'siz ablasyon (3. hafta)
     "Boustrophedon": "#f47230",
     "Açgözlü sınır": "#00b894",
-    "D3QN": "#6a4ce2",            # PER'siz ablasyon (3. hafta)
     "Rastgele": "#9a9a9a",        # alt sınır, nötr gri
 }
 METHOD_ORDER = list(METHOD_COLORS)
@@ -84,13 +84,16 @@ def boxplots(df, out, exclude=("Rastgele",)):
                 jitter = rng.uniform(-0.17, 0.17, len(vals))
                 ax.scatter(np.full(len(vals), i) + jitter, vals, s=7, color=_color(m),
                            alpha=0.55, linewidths=0, zorder=3)
-            ax.set_xticks(range(1, len(methods) + 1), methods, rotation=0)
+            ax.set_xticks(range(1, len(methods) + 1), methods, rotation=25, ha="right",
+                          rotation_mode="anchor")
             ax.set_title(f"{env} (n = {len(data[0]) if data else 0}/yöntem)")
             ax.grid(axis="x", visible=False)
         axes[0].set_ylabel(label)
+        note = "Bitirilemeyen koşular adım sınırındaki değerle gösterilir. "
         if exclude:
-            fig.text(0.01, -0.03, f"Not: {', '.join(exclude)} gösterilmedi (hiçbir koşuda %100'e "
-                     "ulaşmadığı için değerleri adım sınırında sabit).", fontsize=8, color=INK2)
+            note += (f"{', '.join(exclude)} gösterilmedi (hiçbir koşuda %100'e ulaşmadığı için "
+                     "değerleri adım sınırında sabit).")
+        fig.text(0.01, -0.03, note, fontsize=8, color=INK2)
         fig.tight_layout()
         _save(fig, out, f"kutu_{metric}")
 
@@ -111,6 +114,9 @@ def bar_time_tracking(df, out, exclude=("Rastgele",)):
             ax.errorbar(pos, mean, yerr=std, fmt="none", ecolor=INK, elinewidth=1, capsize=3)
         ax.set_xticks(x, ENV_ORDER)
         ax.set_ylabel(METRIC_LABELS[metric]); ax.set_title(title, loc="left")
+        if metric == "zaman_ms":              # RL ile klasikler arasında ~100 kat fark var
+            ax.set_yscale("log"); ax.set_ylim(1, None)
+            ax.set_ylabel(METRIC_LABELS[metric] + ", log ölçek")
         ax.grid(axis="x", visible=False)
     axes[1].legend(loc="upper left", bbox_to_anchor=(1.0, 1.0))
     fig.text(0.01, -0.03, "Çubuk: ortalama, hata çubuğu: standart sapma (her yöntem ve ortam için 100 koşu).",
@@ -144,7 +150,8 @@ def coverage_lines(curves, df, out):
                 reach = np.argmax(mean >= 99.999) if (mean >= 99.999).any() else len(mean)
                 xmax = max(xmax, reach)
             ends.append((m, mean))
-        xmax = int(xmax * 1.6) if xmax else None
+        longest = max((len(mean) for _, mean in ends), default=0)
+        xmax = min(int(xmax * 1.6), longest) if xmax else None
         if xmax:
             ax.set_xlim(0, xmax)
         ax.set_ylim(0, 102)

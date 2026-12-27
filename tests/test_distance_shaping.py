@@ -160,3 +160,64 @@ def test_policy_runs_six_channel_model_on_five_channel_env(tmp_path):
         a = pol.act(obs)
         assert env.action_masks()[a]
         obs, *_ = env.step(a)
+
+
+# --------------------------------------------------------- belirgin (robota göre) uzaklık kanalı
+def test_relative_channel_points_to_target():
+    """Komşunun kanaldaki değeri: hedefe yaklaşıyorsa +0,25, uzaklaşıyorsa −0,25, engelde −1."""
+    env = GridCoverageEnv(size=20, distance_channel="relative")
+    checked = 0
+    for obs in _rollout_states(env):
+        assert np.array_equal(add_distance_channel(obs[:5], "relative"), obs)
+        assert np.array_equal(np.rint(obs[5] * 255).astype(np.uint8).astype(np.float32) / 255, obs[5])
+        d = int(env._field[env.pos])
+        if d < 1:
+            continue
+        v = 2 * obs[5] - 1
+        assert v[env.pos] == pytest.approx(0, abs=0.005)
+        assert np.allclose(v[obs[2] > 0.5], -1)
+        for a, (dy, dx) in enumerate(((-1, 0), (1, 0), (0, -1), (0, 1))):
+            if env.action_masks()[a]:
+                n = (env.pos[0] + dy, env.pos[1] + dx)
+                assert v[n] == pytest.approx((d - env._field[n]) / 4, abs=0.005)
+                checked += 1
+    assert checked > 100
+
+
+def test_relative_channel_network_decodes_to_signed():
+    from agents.networks import DuelingQNetwork
+    torch.manual_seed(0)
+    signed = DuelingQNetwork(6, 20, 4, egocentric=True, signed_distance=True)
+    plain = DuelingQNetwork(6, 20, 4, egocentric=True)
+    plain.load_state_dict(signed.state_dict())
+    env = GridCoverageEnv(size=20, distance_channel="relative")
+    x = torch.from_numpy(env.reset(seed=0)[0])[None]
+    y = x.clone()
+    y[:, 5] = 2 * y[:, 5] - 1
+    assert torch.allclose(signed(x), plain(y))
+    assert not torch.allclose(signed(x), plain(x))
+
+
+def test_relative_channel_trains_resumes_and_runs_as_policy(tmp_path):
+    from agents import D3QNPolicy
+    cfg = dict(size=8, fixed_map=True, total_steps=600, learning_starts=100, buffer_size=500,
+               batch_size=16, target_update=100, eps_decay_steps=300, eval_every=300, eval_maps=4,
+               ckpt_every=10_000, log_every=10_000, device="cpu", seed=5, gamma=0.9,
+               shaping_gamma=1.0, stall_limit=20, distance_channel="relative", egocentric=True)
+    full = train({**cfg, "out": str(tmp_path / "full")}, verbose=False)
+    part = tmp_path / "part"
+    train({**cfg, "out": str(part), "stop_after": 250}, verbose=False)
+    resumed = train({}, resume=part, verbose=False)
+    for (k, a), (_, b) in zip(full["agent"].online.state_dict().items(),
+                              resumed["agent"].online.state_dict().items()):
+        assert torch.equal(a, b), k
+    assert full["eval_log"] == resumed["eval_log"]
+    pol = D3QNPolicy(part / "best.pt", eps=0.0)
+    assert pol.agent.distance_mode == "relative" and pol.agent.online.signed_distance
+    env = GridCoverageEnv(size=8)
+    obs, _ = env.reset(seed=0)
+    pol.reset(0)
+    for _ in range(20):
+        a = pol.act(obs)
+        assert env.action_masks()[a]
+        obs, *_ = env.step(a)
